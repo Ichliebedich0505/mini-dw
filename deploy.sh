@@ -47,7 +47,7 @@ if [[ ! -e .env && ! -L .env ]]; then
      curl -fsS --connect-timeout 3 --max-time 5 https://mirror.ccs.tencentyun.com/v2/ >/dev/null; then
     printf '\nDOCKER_IMAGE_PREFIX=mirror.ccs.tencentyun.com/library/\n' >> .env
   fi
-  printf '已创建 .env，默认使用模板演示模式。\n'
+  printf '已创建 .env。\n'
 fi
 [[ -r .env ]] || fail '无法读取项目的 .env，请检查权限和软链接目标。'
 
@@ -68,3 +68,8 @@ if ! "${compose[@]}" up -d --build --wait --wait-timeout 180; then
 fi
 "${compose[@]}" ps
 printf '部署成功，Nginx 监听 %s。请用服务器 IP 和该端口访问。\n' "$("${compose[@]}" port nginx 80)"
+
+if [[ $("${compose[@]}" exec -T app node -p 'Boolean(process.env.LLM_API_KEY && process.env.LLM_MODEL)' </dev/null) == false ]]; then
+  printf '当前为演示模式。要启用模型，请编辑 `%s`，填入 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`，然后重新运行 `bash deploy.sh`。\n' \
+    "$(realpath -- .env)"
+fi
