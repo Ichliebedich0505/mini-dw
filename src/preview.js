@@ -1,3 +1,5 @@
+import { parse, parseFragment, serialize } from "parse5";
+
 function bootstrap(initial, bridgeId) {
   let state = Object.assign(Object.create(null), initial);
   function send() {
@@ -43,14 +45,29 @@ export function buildPreview(html, state = {}) {
   const policy =
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
   const head = `<meta http-equiv="Content-Security-Policy" content="${policy}"><script>(${bootstrap.toString()})(${safe},${JSON.stringify(bridgeId)});</script>`;
-  const clean = html
-    .replace(/<base\b[^>]*>/gi, "")
-    .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh[\s\S]*?>/gi, "");
-  const prepared = /<head\b[^>]*>/i.test(clean)
-    ? clean
-    : clean.replace(/<html\b[^>]*>/i, (m) => m + "<head></head>");
-  return {
-    bridgeId,
-    html: prepared.replace(/<head\b[^>]*>/i, (m) => m + head),
-  };
+  const document = parse(html);
+  const root = document.childNodes.find((node) => node.tagName === "html");
+  const realHead = root.childNodes.find((node) => node.tagName === "head");
+  const pending = [document];
+  while (pending.length) {
+    const node = pending.pop();
+    if (node.content) pending.push(node.content);
+    if (!node.childNodes) continue;
+    node.childNodes = node.childNodes.filter(
+      (child) =>
+        child.tagName !== "base" &&
+        !(
+          child.tagName === "meta" &&
+          child.attrs.some(
+            ({ name, value }) =>
+              name === "http-equiv" && value.trim().toLowerCase() === "refresh",
+          )
+        ),
+    );
+    pending.push(...node.childNodes);
+  }
+  const injected = parseFragment(realHead, head).childNodes;
+  for (const node of injected) node.parentNode = realHead;
+  realHead.childNodes.unshift(...injected);
+  return { bridgeId, html: serialize(document) };
 }

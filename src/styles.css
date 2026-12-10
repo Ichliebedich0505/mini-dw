@@ -1256,6 +1256,10 @@ svg {
   display: block;
   flex-shrink: 0;
 }
+.preview-canvas iframe:focus {
+  outline: 2px solid #8461b6;
+  outline-offset: -2px;
+}
 .preview-canvas.mobile-device {
   padding: 20px 10px;
 }
@@ -1277,6 +1281,20 @@ svg {
   display: flex;
   gap: 6px;
   align-items: center;
+}
+.focus-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  color: #65468e;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.focus-preview:hover,
+.focus-preview:focus-visible {
+  background: #ece5f5;
 }
 .preview-empty {
   display: flex;

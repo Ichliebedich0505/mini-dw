@@ -26,6 +26,14 @@ try {
   await page.screenshot({ path: shots + "/home.png", fullPage: true });
   await page.getByText("灵感看板", { exact: true }).first().click();
   const frame = page.frameLocator('iframe[title="应用预览"]');
+  await frame.locator("body").evaluate((body) => {
+    body.ownerDocument.addEventListener("keydown", (event) => {
+      body.dataset.testKey = event.key;
+    });
+  });
+  await page.getByRole("button", { name: "操作预览" }).click();
+  await page.keyboard.press("ArrowLeft");
+  await frame.locator('body[data-test-key="ArrowLeft"]').waitFor();
   await frame.getByPlaceholder("添加一个新任务…").fill("浏览器持久化验收");
   await frame.getByRole("button", { name: "＋ 添加任务" }).click();
   await frame.getByText("浏览器持久化验收", { exact: true }).waitFor();

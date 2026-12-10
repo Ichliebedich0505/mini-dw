@@ -7,11 +7,13 @@ COPY index.html ./
 COPY public ./public
 COPY src ./src
 RUN npm run build
+RUN npm prune --omit=dev --no-fund --no-audit
 
 FROM ${DOCKER_IMAGE_PREFIX}node:24-bookworm-slim AS runtime
 ENV NODE_ENV=production PORT=3000 DATABASE_PATH=/app/data/mini-dw.sqlite
 WORKDIR /app
 COPY --from=build --chown=node:node /app/dist ./dist
+COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node server ./server
 RUN mkdir -p /app/data && chown node:node /app/data
 USER node

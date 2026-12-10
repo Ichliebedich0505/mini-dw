@@ -13,6 +13,7 @@ import {
   History,
   Download,
   Monitor,
+  Keyboard,
   Smartphone,
   RotateCcw,
   Check,
@@ -998,6 +999,7 @@ export default function App() {
                         key={preview.bridgeId}
                         ref={frame}
                         title="应用预览"
+                        tabIndex={0}
                         sandbox="allow-scripts allow-forms"
                         srcDoc={preview.html}
                       />
@@ -1021,6 +1023,17 @@ export default function App() {
                       <i className="saved-dot" />
                       {storageStatus || "项目已自动保存"}
                     </span>
+                    {preview && (
+                      <button
+                        type="button"
+                        className="focus-preview"
+                        title="让预览接收键盘输入"
+                        onClick={() => frame.current?.focus()}
+                      >
+                        <Keyboard size={14} />
+                        操作预览
+                      </button>
+                    )}
                     <span>
                       独立沙箱预览
                       <Check size={11} />

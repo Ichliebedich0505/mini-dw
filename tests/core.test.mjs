@@ -96,22 +96,20 @@ test("a real compatible model response is used and truncated output is rejected"
   });
 });
 
-test("DeepSeek requests disable the default thinking mode without sending its option to other providers", async () => {
+test("DeepSeek requests use JSON output and leave compatible providers unchanged", async () => {
   const requests = [];
   const config = {
     apiKey: "fake-test-key",
     model: "deepseek-v4-pro",
     fetcher: async (url, init) => {
       requests.push({ url, body: JSON.parse(init.body) });
+      const html = "<!DOCTYPE html><html><body>Demo</body></html>";
+      const content =
+        new URL(url).hostname === "api.deepseek.com"
+          ? JSON.stringify({ html })
+          : html;
       return Response.json({
-        choices: [
-          {
-            finish_reason: "stop",
-            message: {
-              content: "<!DOCTYPE html><html><body>Demo</body></html>",
-            },
-          },
-        ],
+        choices: [{ finish_reason: "stop", message: { content } }],
       });
     },
   };
@@ -127,7 +125,10 @@ test("DeepSeek requests disable the default thinking mode without sending its op
   }
   assert.equal(requests[0].url, "https://api.deepseek.com/chat/completions");
   assert.deepEqual(requests[0].body.thinking, { type: "disabled" });
+  assert.deepEqual(requests[0].body.response_format, { type: "json_object" });
+  assert.match(requests[0].body.messages[0].content, /"html":/);
   assert.equal(requests[1].body.thinking, undefined);
+  assert.equal(requests[1].body.response_format, undefined);
 });
 
 test("patches are atomic, unique and structurally checked", () => {
@@ -310,4 +311,70 @@ test("a repaired result is saved and a billing error never triggers an automatic
     { code: "balance" },
   );
   assert.equal(calls, 3);
+});
+
+test("valid HTML with optional page and list end tags is recovered", async () => {
+  const result = await generate({
+    prompt: "Build a list app",
+    config: {
+      apiKey: "test",
+      model: "test",
+      fetcher: async () =>
+        Response.json({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                content:
+                  "<!doctype html><title>List</title><ul><li>One<li>Two</ul>",
+              },
+            },
+          ],
+        }),
+    },
+  });
+  assert.equal(result.mode, "model");
+  assert.match(result.html, /<li>One<\/li><li>Two<\/li>/);
+  assert.match(result.html, /<\/body><\/html>$/);
+});
+
+test("HTML5 parsing ignores markup inside comments but reports real external dependencies", () => {
+  const html =
+    "<!doctype html><html><head><!-- <script src='https://example.test/ignored'></script> --></head><body><p>Example</p></body></html>";
+  assert.ok(validateHtml(html).every((check) => check.ok));
+  const external = html.replace(
+    "<p>Example</p>",
+    "<script src='https://example.test/external.js'></script>",
+  );
+  assert.equal(validateHtml(external).at(-1).ok, false);
+});
+
+test("DeepSeek validates JSON fields and repairs a missing HTML field once", async () => {
+  const requests = [];
+  const html = "<main>Ready</main>";
+  const config = {
+    apiKey: "test",
+    baseUrl: "https://api.deepseek.com",
+    model: "deepseek-v4-pro",
+    fetcher: async (_, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      const output = requests.length === 1 ? { html: 42 } : { html };
+      return Response.json({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { content: JSON.stringify(output) },
+          },
+        ],
+      });
+    },
+  };
+  const generated = await generate({ prompt: "Build an app", config });
+  assert.match(
+    generated.html,
+    /<!DOCTYPE html><html><head><\/head><body><main>Ready<\/main>/i,
+  );
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].messages[0].content, /缺少有效的 html 字段/);
 });

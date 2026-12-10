@@ -27,3 +27,12 @@ test("head-less documents receive CSP and storage bridge before application code
       p.html.indexOf('localStorage.getItem("x")'),
   );
 });
+
+test("the preview policy is injected into the real head despite a head tag inside a comment", () => {
+  const { html } = buildPreview(
+    '<!doctype html><!-- <head> --><main>Hello</main><meta content="0; url=/other" http-equiv="refresh"><base href="/other">',
+  );
+  assert.match(html, /<!-- <head> -->/);
+  assert.match(html, /<html><head><meta http-equiv="Content-Security-Policy"/);
+  assert.doesNotMatch(html, /http-equiv="refresh"|<base /);
+});

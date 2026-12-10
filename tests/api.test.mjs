@@ -230,8 +230,9 @@ test("a timed-out project retains its original prompt and retries generation in 
             {
               finish_reason: "stop",
               message: {
-                content:
-                  "<!DOCTYPE html><html><body><button>Play</button></body></html>",
+                content: JSON.stringify({
+                  html: "<!DOCTYPE html><html><body><button>Play</button></body></html>",
+                }),
               },
             },
           ],
