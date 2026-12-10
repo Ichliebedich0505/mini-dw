@@ -89,6 +89,38 @@ test("a real compatible model response is used and truncated output is rejected"
   );
 });
 
+test("DeepSeek requests disable the default thinking mode without sending its option to other providers", async () => {
+  const requests = [];
+  const config = {
+    apiKey: "fake-test-key",
+    model: "deepseek-v4-pro",
+    fetcher: async (url, init) => {
+      requests.push({ url, body: JSON.parse(init.body) });
+      return Response.json({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { content: "<!DOCTYPE html><html><body>Demo</body></html>" },
+          },
+        ],
+      });
+    },
+  };
+  for (const baseUrl of [
+    "https://api.deepseek.com/",
+    "https://api.example.com/v1",
+  ]) {
+    const result = await generate({
+      prompt: "Create an app",
+      config: { ...config, baseUrl },
+    });
+    assert.equal(result.mode, "model");
+  }
+  assert.equal(requests[0].url, "https://api.deepseek.com/chat/completions");
+  assert.deepEqual(requests[0].body.thinking, { type: "disabled" });
+  assert.equal(requests[1].body.thinking, undefined);
+});
+
 test("patches are atomic, unique and structurally checked", () => {
   const html =
     "<!DOCTYPE html><html><head><title>Old</title></head><body><button>Go</button><script>let a=1;</script></body></html>";

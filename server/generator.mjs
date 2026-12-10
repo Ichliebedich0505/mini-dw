@@ -92,6 +92,10 @@ export async function generate({
     ? `Current HTML:\n${previousHtml}\n\nRequested change:\n${prompt}`
     : prompt;
   try {
+    const endpoint =
+      (config.baseUrl || "https://api.openai.com/v1").replace(/\/$/, "") +
+      "/chat/completions";
+    const isDeepSeek = new URL(endpoint).origin === "https://api.deepseek.com";
     let response;
     for (let attempt = 0; attempt < 2; attempt++) {
       aborted(signal);
@@ -102,27 +106,24 @@ export async function generate({
       );
       const timeout = AbortSignal.timeout(config.timeoutMs || 75000);
       const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-      response = await (config.fetcher || fetch)(
-        (config.baseUrl || "https://api.openai.com/v1").replace(/\/$/, "") +
-          "/chat/completions",
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${config.apiKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            model,
-            messages: [
-              { role: "system", content: system },
-              { role: "user", content: user },
-            ],
-            max_tokens: previousHtml ? 5000 : 12000,
-            temperature: 0.6,
-          }),
-          signal: combined,
+      response = await (config.fetcher || fetch)(endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${config.apiKey}`,
+          "Content-Type": "application/json",
         },
-      );
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: system },
+            { role: "user", content: user },
+          ],
+          max_tokens: previousHtml ? 5000 : 12000,
+          temperature: 0.6,
+          ...(isDeepSeek ? { thinking: { type: "disabled" } } : {}),
+        }),
+        signal: combined,
+      });
       if (response.status !== 429 && response.status < 500) break;
       if (attempt === 0) {
         await response.body?.cancel();
