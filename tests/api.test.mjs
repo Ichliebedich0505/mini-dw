@@ -207,3 +207,139 @@ test("HTTP session and project data survive application restart", async (t) => {
   assert.equal(restored.status, 200);
   assert.deepEqual((await restored.json()).state, { task: "跨重启数据" });
 });
+
+test("a timed-out project retains its original prompt and retries generation in place", async (t) => {
+  const requestModels = [];
+  const { client } = await setup(t, {
+    config: {
+      apiKey: "test",
+      model: "deepseek-v4-pro",
+      baseUrl: "https://api.deepseek.com",
+      timeoutMs: 15,
+      fetcher: async (_, { body, signal }) => {
+        requestModels.push(JSON.parse(body).model);
+        if (requestModels.length === 1) {
+          await new Promise((_, reject) =>
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            }),
+          );
+        }
+        return Response.json({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                content:
+                  "<!DOCTYPE html><html><body><button>Play</button></body></html>",
+              },
+            },
+          ],
+        });
+      },
+    },
+  });
+  const c = client();
+  const prompt = "Build an original puzzle";
+  const {
+    data: { project, job },
+  } = await c("/api/projects", "POST", { prompt });
+  const failed = await done(c, job.id);
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.errorCode, "timeout");
+  const path = "/api/projects/" + project.id;
+  assert.equal((await c(path)).data.versions.length, 0);
+  const retry = await c(path + "/retry", "POST", {
+    jobId: job.id,
+    useFlash: true,
+  });
+  assert.equal(retry.status, 202);
+  assert.equal(retry.data.prompt, prompt);
+  assert.equal(retry.data.operation, "generate");
+  assert.equal((await done(c, retry.data.id)).mode, "model");
+  assert.equal((await c(path)).data.versions.length, 1);
+  assert.deepEqual(requestModels, ["deepseek-v4-pro", "deepseek-flash"]);
+  assert.equal(
+    (await c(path + "/retry", "POST", { jobId: job.id })).status,
+    409,
+  );
+});
+
+test("retrying a historical failed generation does not edit its fallback template", async (t) => {
+  const requests = [];
+  const { client } = await setup(t, {
+    config: { apiKey: "test", model: "test" },
+    generateFn: async ({ prompt, previousHtml }) => {
+      requests.push({ prompt, previousHtml });
+      return requests.length === 1
+        ? {
+            title: "Old fallback",
+            html: "<html>Old template</html>",
+            mode: "template",
+            reason: "模型请求超时",
+            checks: [],
+          }
+        : {
+            title: "New app",
+            html: "<html>New app</html>",
+            mode: "model",
+            checks: [],
+          };
+    },
+  });
+  const c = client(),
+    prompt = "Build an original puzzle";
+  const {
+    data: { project, job },
+  } = await c("/api/projects", "POST", { prompt });
+  assert.equal((await done(c, job.id)).mode, "template");
+  const path = "/api/projects/" + project.id;
+  const retry = await c(path + "/retry", "POST", { jobId: job.id });
+  assert.equal(retry.status, 202);
+  assert.equal((await done(c, retry.data.id)).mode, "model");
+  const saved = (await c(path)).data;
+  assert.equal(saved.title, "New app");
+  assert.equal(saved.versions.length, 2);
+  assert.deepEqual(
+    requests,
+    Array(2).fill({ prompt, previousHtml: undefined }),
+  );
+});
+
+test("the overall deadline also applies during an automatic retry", async (t) => {
+  let calls = 0;
+  const { client } = await setup(t, {
+    config: {
+      apiKey: "test",
+      model: "test",
+      timeoutMs: 500,
+      jobTimeoutMs: 60,
+      slowAfterMs: 5,
+      retryDelay: 1,
+      fetcher: async (_, { signal }) => {
+        if (++calls === 1) return new Response("{}", { status: 503 });
+        return new Promise((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          }),
+        );
+      },
+    },
+  });
+  const c = client();
+  const {
+    data: { project, job },
+  } = await c("/api/projects", "POST", { prompt: "Build an original puzzle" });
+  const result = await done(c, job.id);
+  assert.equal(calls, 2);
+  assert.equal(result.status, "failed");
+  assert.equal(result.errorCode, "timeout");
+  assert.match(result.error, /任务等待超时/);
+  assert.ok(
+    result.events.some((event) => event.message.includes("模型仍在生成")),
+  );
+  assert.equal(
+    (await c("/api/projects/" + project.id)).data.versions.length,
+    0,
+  );
+});

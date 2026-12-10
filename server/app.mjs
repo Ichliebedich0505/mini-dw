@@ -29,17 +29,21 @@ export function createApp({
   };
   const active = (owner, id) =>
     store.jobs(owner).find((j) => j.projectId === id && !terminal(j.status));
-  const detail = (owner, id) => {
-    const jobs = store
+  const lastJob = (owner, id) =>
+    store
       .jobs(owner)
       .filter((j) => j.projectId === id)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    return {
-      ...store.require(owner, id),
-      activeJob: active(owner, id) || null,
-      lastJob: jobs[0] || null,
-    };
-  };
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] || null;
+  const detail = (owner, id) => ({
+    ...store.require(owner, id),
+    activeJob: active(owner, id) || null,
+    lastJob: lastJob(owner, id),
+  });
+  const hasModel = Boolean(config.apiKey && config.model);
+  const hasFlash =
+    hasModel &&
+    config.model !== "deepseek-flash" &&
+    /^https:\/\/api\.deepseek\.com(?:\/|$)/i.test(config.baseUrl || "");
   function seed(owner) {
     for (const e of examples) {
       const p = store.createProject(owner, e.title, e.prompt);
@@ -53,7 +57,12 @@ export function createApp({
       });
     }
   }
-  function startJob(owner, p, prompt) {
+  function startJob(
+    owner,
+    p,
+    prompt,
+    { operation = p.html ? "refine" : "generate", model = config.model } = {},
+  ) {
     if (active(owner, p.id)) throw error("这个项目已有任务正在运行", 409);
     if (running.size >= 2) throw error("当前生成任务较多，请稍后重试", 429);
     const recent = store
@@ -65,7 +74,8 @@ export function createApp({
       id: randomUUID(),
       projectId: p.id,
       prompt,
-      operation: p.html ? "refine" : "generate",
+      operation,
+      ...(model ? { model } : {}),
       status: "queued",
       events: [{ message: "任务已创建", time: Date.now() }],
       createdAt: new Date().toISOString(),
@@ -81,28 +91,31 @@ export function createApp({
       j.status = "running";
       save(owner, j);
       const timer = setTimeout(
-        () => controller.abort(new Error("生成超时，请重试")),
-        100000,
+        () => controller.abort(new Error("任务等待超时，请重试")),
+        config.jobTimeoutMs ?? 180_000,
       );
+      const progress = (message) => {
+        if (controller.signal.aborted) return;
+        j.events.push({ message, time: Date.now() });
+        j.events = j.events.slice(-30);
+        save(owner, j);
+      };
+      const waiting = setTimeout(() => {
+        progress("模型仍在生成，可以继续等待、取消或稍后回来查看");
+      }, config.slowAfterMs ?? 45_000);
       try {
         const result = await generateFn({
           prompt,
-          previousHtml: p.html || undefined,
-          config,
+          previousHtml: operation === "refine" ? p.html : undefined,
+          config: { ...config, model },
           signal: controller.signal,
-          onProgress: (message) => {
-            if (!controller.signal.aborted) {
-              j.events.push({ message, time: Date.now() });
-              j.events = j.events.slice(-30);
-              save(owner, j);
-            }
-          },
+          onProgress: progress,
         });
         if (controller.signal.aborted) throw controller.signal.reason;
         store.addVersion(owner, p.id, {
           ...result,
           prompt,
-          title: p.html ? p.title : result.title,
+          title: operation === "refine" ? p.title : result.title,
         });
         j.status = "succeeded";
         j.mode = result.mode;
@@ -120,12 +133,14 @@ export function createApp({
           j.error = persisted.error;
         } else {
           j.status = "failed";
+          j.errorCode = controller.signal.aborted ? "timeout" : e.code;
           j.error = controller.signal.aborted
             ? controller.signal.reason?.message || "任务已取消"
             : e.message;
         }
       } finally {
         clearTimeout(timer);
+        clearTimeout(waiting);
         running.delete(j.id);
         save(owner, j);
       }
@@ -208,7 +223,8 @@ export function createApp({
         }
         if (path === "/api/config" && method === "GET")
           return json(200, {
-            hasModel: Boolean(config.apiKey && config.model),
+            hasModel,
+            hasFlash,
             model: config.model || null,
             examples,
             limits: { prompt: 2000, jobsPerHour: 12 },
@@ -241,7 +257,7 @@ export function createApp({
           return json(201, { project: p, job });
         }
         const pm = path.match(
-          /^\/api\/projects\/([a-f0-9-]+)(?:\/(jobs|restore|state))?$/,
+          /^\/api\/projects\/([a-f0-9-]+)(?:\/(jobs|retry|restore|state))?$/,
         );
         if (pm) {
           const [, id, action] = pm;
@@ -255,6 +271,42 @@ export function createApp({
           if (action === "jobs" && method === "POST") {
             const prompt = promptOf(await body(req));
             return json(202, startJob(owner, p, prompt));
+          }
+          if (action === "retry" && method === "POST") {
+            const { jobId, useFlash = false } = await body(req);
+            if (typeof useFlash !== "boolean") throw error("重试参数无效");
+            const previous = lastJob(owner, id);
+            const legacyTemplate =
+              previous?.operation === "generate" &&
+              previous.status === "succeeded" &&
+              previous.mode === "template";
+            if (
+              !previous ||
+              previous.id !== jobId ||
+              (!legacyTemplate &&
+                !["failed", "cancelled", "interrupted"].includes(
+                  previous.status,
+                ))
+            ) {
+              throw error("任务状态已变化，请刷新后重试", 409);
+            }
+            if (
+              useFlash &&
+              (!hasFlash ||
+                ["auth", "balance", "filtered"].includes(previous.errorCode))
+            )
+              throw error("当前任务无法切换到 Flash");
+            const model =
+              useFlash || (hasFlash && previous.model === "deepseek-flash")
+                ? "deepseek-flash"
+                : config.model;
+            return json(
+              202,
+              startJob(owner, p, previous.prompt, {
+                operation: previous.operation,
+                model,
+              }),
+            );
           }
           if (action === "restore" && method === "POST") {
             if (active(owner, id))

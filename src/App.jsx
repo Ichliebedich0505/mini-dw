@@ -154,6 +154,19 @@ export default function App() {
     selectionRef = useRef(selected);
   selectionRef.current = selected;
   const busy = submitting || isBusy(job);
+  const canRetry =
+    job &&
+    !busy &&
+    (["failed", "interrupted", "cancelled"].includes(job.status) ||
+      (config?.hasModel &&
+        job.operation === "generate" &&
+        job.mode === "template" &&
+        job.status === "succeeded"));
+  const canUseFlash =
+    canRetry &&
+    config?.hasFlash &&
+    job.model !== "deepseek-flash" &&
+    !["auth", "balance", "filtered"].includes(job.errorCode);
   const preview = useMemo(
     () => (project?.html ? buildPreview(project.html, project.state) : null),
     [project?.id, project?.versions?.[0]?.id, refresh, tab],
@@ -254,7 +267,6 @@ export default function App() {
             setError(e.message);
           }
         } else {
-          if (next.status !== "cancelled") setError(next.error || "任务未完成");
           loadList().catch(() => {});
         }
       }
@@ -353,6 +365,23 @@ export default function App() {
       setEdit("");
     } catch (e) {
       setError(e.message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+  async function retry(useFlash = false) {
+    if (!canRetry || !project) return;
+    const id = project.id;
+    setSubmitting(true);
+    setError("");
+    try {
+      const next = await api("/projects/" + id + "/retry", "POST", {
+        jobId: job.id,
+        useFlash,
+      });
+      if (selectionRef.current === id) setJob(next);
+    } catch (e) {
+      if (selectionRef.current === id) setError(e.message);
     } finally {
       setSubmitting(false);
     }
@@ -763,6 +792,9 @@ export default function App() {
                       <strong>
                         {job.operation === "refine" ? "修改应用" : "构建进度"}
                       </strong>
+                      {job.model && (
+                        <span className="job-model">{job.model}</span>
+                      )}
                       {isBusy(job) && <Loader2 size={14} className="spin" />}
                     </div>
                     {job.operation === "refine" && (
@@ -800,6 +832,24 @@ export default function App() {
                         <span>{job.error}</span>
                       </div>
                     )}
+                    {canRetry && (
+                      <div className="job-actions">
+                        <button
+                          className="cancel-button"
+                          onClick={() => retry()}
+                        >
+                          重试原需求
+                        </button>
+                        {canUseFlash && (
+                          <button
+                            className="cancel-button"
+                            onClick={() => retry(true)}
+                          >
+                            用 Flash 重试
+                          </button>
+                        )}
+                      </div>
+                    )}
                     {isBusy(job) && (
                       <button className="cancel-button" onClick={cancel}>
                         <Square size={10} />
@@ -818,8 +868,12 @@ export default function App() {
               </div>
               <form className="refine-composer" onSubmit={refine}>
                 <textarea
-                  aria-label="修改需求"
-                  placeholder="继续描述修改，例如：把主色调改成蓝色…"
+                  aria-label={project?.html ? "修改需求" : "生成需求"}
+                  placeholder={
+                    project?.html
+                      ? "继续描述修改，例如：把主色调改成蓝色…"
+                      : "也可以补充需求后重新生成…"
+                  }
                   value={edit}
                   onChange={(e) => setEdit(e.target.value)}
                   maxLength={2000}
@@ -831,13 +885,15 @@ export default function App() {
                 />
                 <div>
                   <span>
-                    {config?.hasModel
-                      ? "精确修改 · 自动保留历史"
-                      : "修改功能需要配置模型"}
+                    {project?.html
+                      ? config?.hasModel
+                        ? "精确修改 · 自动保留历史"
+                        : "修改功能需要配置模型"
+                      : "重新描述需要生成的应用"}
                   </span>
                   <button
-                    aria-label="发送修改"
-                    disabled={busy || edit.trim().length < 2}
+                    aria-label={project?.html ? "发送修改" : "发送生成需求"}
+                    disabled={!project || busy || edit.trim().length < 2}
                   >
                     {busy ? (
                       <Loader2 size={16} className="spin" />
@@ -848,7 +904,9 @@ export default function App() {
                 </div>
               </form>
               <p className="composer-caption">
-                修改失败保留原版本 · 所有成果自动保存
+                {project?.html
+                  ? "修改失败保留原版本 · 所有成果自动保存"
+                  : "失败时保留原需求，可直接重试"}
               </p>
             </section>
             <section className="output-panel">

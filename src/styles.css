@@ -1350,6 +1350,17 @@ svg {
   flex-shrink: 0;
   margin-top: 4px;
 }
+.job-model {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.job-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .cancel-button {
   display: flex;
   align-items: center;

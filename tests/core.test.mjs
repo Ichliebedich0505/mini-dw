@@ -51,19 +51,27 @@ test("no key generates a complete interactive template and explicitly marks its 
   );
 });
 
-test("model failure falls back for new generation but never replaces a previous version", async () => {
+test("transient model errors are retried once and surface as failures", async () => {
+  let calls = 0;
   const config = {
     apiKey: "test",
     baseUrl: "http://unused",
     model: "test",
-    fetcher: async () => new Response("{}", { status: 429 }),
+    fetcher: async () => {
+      calls++;
+      return new Response("{}", { status: 429 });
+    },
     retryDelay: 1,
   };
-  assert.equal((await generate({ prompt: "番茄钟", config })).mode, "template");
+  await assert.rejects(generate({ prompt: "番茄钟", config }), {
+    code: "busy",
+  });
+  assert.equal(calls, 2);
   await assert.rejects(
     generate({ prompt: "改成蓝色", previousHtml: "<html>old</html>", config }),
-    /修改未保存/,
+    { code: "busy" },
   );
+  assert.equal(calls, 4);
 });
 
 test("a real compatible model response is used and truncated output is rejected", async () => {
@@ -83,10 +91,9 @@ test("a real compatible model response is used and truncated output is rejected"
     Response.json({
       choices: [{ finish_reason: "length", message: { content: html } }],
     });
-  assert.equal(
-    (await generate({ prompt: "test app", config })).mode,
-    "template",
-  );
+  await assert.rejects(generate({ prompt: "test app", config }), {
+    code: "invalid_output",
+  });
 });
 
 test("DeepSeek requests disable the default thinking mode without sending its option to other providers", async () => {
@@ -100,7 +107,9 @@ test("DeepSeek requests disable the default thinking mode without sending its op
         choices: [
           {
             finish_reason: "stop",
-            message: { content: "<!DOCTYPE html><html><body>Demo</body></html>" },
+            message: {
+              content: "<!DOCTYPE html><html><body>Demo</body></html>",
+            },
           },
         ],
       });
@@ -151,7 +160,7 @@ test("abort is terminal rather than silently falling back", async () => {
   );
 });
 
-test("real HTTP compatible endpoint supports generation, surgical refinement and timeout fallback", async (t) => {
+test("real HTTP compatible endpoint supports generation, surgical refinement and explicit timeout", async (t) => {
   const { createServer } = await import("node:http");
   const requests = [];
   const html =
@@ -195,12 +204,13 @@ test("real HTTP compatible endpoint supports generation, surgical refinement and
   assert.doesNotMatch(refined.html, /Old label/);
   assert.equal(requests.length, 2);
   assert.equal(requests[1].max_tokens, 5000);
-  const timed = await generate({
-    prompt: "Slow app",
-    config: { ...config, model: "slow", timeoutMs: 20 },
-  });
-  assert.equal(timed.mode, "template");
-  assert.match(timed.reason, /超时/);
+  await assert.rejects(
+    generate({
+      prompt: "Slow app",
+      config: { ...config, model: "slow", timeoutMs: 20 },
+    }),
+    { code: "timeout" },
+  );
 });
 
 test("malformed unclosed scripts must not pass structural validation", () => {
@@ -210,4 +220,94 @@ test("malformed unclosed scripts must not pass structural validation", () => {
     validateHtml(broken).every((c) => c.ok),
     false,
   );
+});
+
+test("a complete HTML document surrounded by explanations is accepted", async () => {
+  const html =
+    "<!DOCTYPE html><html><body><button>Play</button><script>let count = 0;</script></body></html>";
+  const result = await generate({
+    prompt: "Build an original puzzle",
+    config: {
+      apiKey: "test",
+      model: "test",
+      fetcher: async () =>
+        Response.json({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                content:
+                  "Here is the app:\n\x60\x60\x60html\n" +
+                  html +
+                  "\n\x60\x60\x60\nInstructions follow.",
+              },
+            },
+          ],
+        }),
+    },
+  });
+  assert.equal(result.mode, "model");
+  assert.equal(result.html, html);
+});
+
+test("invalid output is regenerated once with validation feedback and never saved as a template", async () => {
+  const requests = [];
+  const config = {
+    apiKey: "test",
+    model: "test",
+    fetcher: async (_, init) => {
+      requests.push(JSON.parse(init.body));
+      return Response.json({
+        choices: [
+          {
+            finish_reason: "stop",
+            message: {
+              content:
+                "<!DOCTYPE html><html><body><script>let = ;</script></body></html>",
+            },
+          },
+        ],
+      });
+    },
+  };
+  await assert.rejects(
+    generate({ prompt: "Build an original puzzle", config }),
+    { code: "invalid_output" },
+  );
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].messages[0].content, /内联脚本语法检查/);
+});
+
+test("a repaired result is saved and a billing error never triggers an automatic retry", async () => {
+  let calls = 0;
+  const html = "<!DOCTYPE html><html><body><button>Play</button></body></html>";
+  const config = {
+    apiKey: "test",
+    model: "test",
+    fetcher: async () => {
+      calls++;
+      return Response.json({
+        choices: [
+          {
+            finish_reason: calls === 1 ? "length" : "stop",
+            message: { content: calls === 1 ? "<!DOCTYPE html><html>" : html },
+          },
+        ],
+      });
+    },
+  };
+  assert.equal(
+    (await generate({ prompt: "Build an original puzzle", config })).html,
+    html,
+  );
+  assert.equal(calls, 2);
+  config.fetcher = async () => {
+    calls++;
+    return new Response("{}", { status: 402 });
+  };
+  await assert.rejects(
+    generate({ prompt: "Build an original puzzle", config }),
+    { code: "balance" },
+  );
+  assert.equal(calls, 3);
 });
